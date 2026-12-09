@@ -12,8 +12,9 @@
     "test:core": "node tests/test-core.mjs",
     "test:render": "node tests/test-render-cli.mjs",
     "test:extreme": "node tests/extreme-stress.mjs",
+    "test:security": "node tests/extreme-security.mjs",
     "test:round2": "node tests/test-round2-verify.mjs",
-    "test:all": "node tests/test-core.mjs && node tests/test-render-cli.mjs && node tests/extreme-stress.mjs && node tests/test-round2-verify.mjs",
+    "test:all": "node tests/test-core.mjs && node tests/test-render-cli.mjs && node tests/extreme-stress.mjs && node tests/extreme-security.mjs && node tests/test-round2-verify.mjs",
     "test": "node tests/test-core.mjs && node tests/test-render-cli.mjs",
     "demo": "node src/cli.mjs demo"
   },

@@ -23,6 +23,7 @@ export {
 export {
   ConfigError,
   DEFAULT_CONFIG,
+  MAX_CONFIG_FILE_BYTES,
   deepMerge,
   resolveConfig,
   mergeConfig,
@@ -52,6 +53,8 @@ export {
 
 export {
   DistillError,
+  MAX_DISTILL_OUTPUT_CHARS,
+  MAX_NESTED_DISTILL_OUTPUT_CHARS,
   DISTILL_JSON_SCHEMA,
   DISTILL_SYSTEM_PROMPT,
   buildDistillPrompt,

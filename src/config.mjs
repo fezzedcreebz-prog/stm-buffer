@@ -40,6 +40,7 @@ export const DEFAULT_CONFIG = deepFreeze({
     maxRetries: 2,
     temperature: 0.2,
     maxInputChars: 24000,
+    maxOutputChars: 4 * 1024 * 1024,
     // Off by default: the round-1 3-A2 contract requires an oversized but
     // structurally valid payload to be accepted and persisted, with the render
     // layer bounding its impact. Set true to reject overlong text fields.
@@ -50,7 +51,27 @@ export const DEFAULT_CONFIG = deepFreeze({
   storage: { viewFile: 'stm.json', backupFile: 'stm.last_good.json', eventLog: 'events.jsonl' },
 });
 
-const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const MAX_CONFIG_FILE_BYTES = 1024 * 1024;
+
+const DANGEROUS_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+  'toJSON',
+  'then',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
+const MAX_MERGE_DEPTH = 32;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -58,27 +79,76 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-/**
- * Recursively merge plain objects. Arrays and scalars replace. Unknown keys are
- * kept here and filtered later by `validateConfig`.
- */
-export function deepMerge(base, override) {
-  if (!isPlainObject(override)) return override === undefined ? base : override;
+function defineSafeProperty(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function sanitizeArray(arr, depth) {
+  if (depth > MAX_MERGE_DEPTH) {
+    throw new ConfigError(
+      `deepMerge exceeded maximum nesting depth (${MAX_MERGE_DEPTH})`,
+      'INVALID_CONFIG',
+    );
+  }
+  return arr.map((item) => {
+    if (isPlainObject(item)) return deepMergeInternal({}, item, depth + 1);
+    if (Array.isArray(item)) return sanitizeArray(item, depth + 1);
+    return item;
+  });
+}
+
+function cloneSafeValue(value, depth) {
+  if (isPlainObject(value)) return deepMergeInternal({}, value, depth + 1);
+  if (Array.isArray(value)) return sanitizeArray(value, depth + 1);
+  return value;
+}
+
+function deepMergeInternal(base, override, depth) {
+  if (depth > MAX_MERGE_DEPTH) {
+    throw new ConfigError(
+      `deepMerge exceeded maximum nesting depth (${MAX_MERGE_DEPTH})`,
+      'INVALID_CONFIG',
+    );
+  }
+  if (override === undefined) {
+    return cloneSafeValue(base, depth);
+  }
+  if (!isPlainObject(override)) {
+    return Array.isArray(override) ? sanitizeArray(override, depth + 1) : override;
+  }
   const out = {};
-  for (const key of Object.keys(base || {})) {
-    if (DANGEROUS_KEYS.has(key)) continue;
-    out[key] = base[key];
+  if (isPlainObject(base)) {
+    for (const key of Object.keys(base)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      defineSafeProperty(out, key, cloneSafeValue(base[key], depth));
+    }
   }
   for (const key of Object.keys(override)) {
     if (DANGEROUS_KEYS.has(key)) continue;
     const next = override[key];
     if (isPlainObject(next) && isPlainObject(out[key])) {
-      out[key] = deepMerge(out[key], next);
+      defineSafeProperty(out, key, deepMergeInternal(out[key], next, depth + 1));
     } else if (next !== undefined) {
-      out[key] = next;
+      defineSafeProperty(out, key, cloneSafeValue(next, depth));
     }
   }
   return out;
+}
+
+/**
+ * Recursively merge plain objects. Arrays and scalars replace (arrays are
+ * deep-cloned and any plain objects inside them are sanitised). Unknown keys
+ * are kept here and filtered later by `validateConfig`. Prototype-pollution,
+ * Object.prototype method-shadowing, serialization (`toJSON`) and thenable
+ * (`then`) hijack keys are stripped at every nesting level.
+ */
+export function deepMerge(base, override) {
+  return deepMergeInternal(base, override, 0);
 }
 
 function fail(path, message) {
@@ -167,6 +237,11 @@ export function resolveConfig(overrides = {}) {
         max: 1e7,
         integer: true,
       }),
+      maxOutputChars: requireNumber(distill.maxOutputChars, 'distill.maxOutputChars', {
+        min: 1024,
+        max: 16 * 1024 * 1024,
+        integer: true,
+      }),
       enforceFieldLimits: requireBoolean(
         distill.enforceFieldLimits,
         'distill.enforceFieldLimits',
@@ -210,6 +285,24 @@ export function mergeConfig(overrides = {}) {
  * illegal value throws ConfigError.
  */
 export function loadConfig(configPath = 'config.json') {
+  let stat;
+  try {
+    stat = fs.statSync(configPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return resolveConfig({});
+    throw new ConfigError(`cannot read config file: ${error.message}`, 'CONFIG_IO_ERROR', {
+      path: configPath,
+      cause: error,
+    });
+  }
+  if (stat.size > MAX_CONFIG_FILE_BYTES) {
+    throw new ConfigError(
+      `config file exceeds max size (${stat.size} > ${MAX_CONFIG_FILE_BYTES} bytes)`,
+      'CONFIG_TOO_LARGE',
+      { path: configPath, bytes: stat.size, maxBytes: MAX_CONFIG_FILE_BYTES },
+    );
+  }
+
   let raw;
   try {
     raw = fs.readFileSync(configPath, 'utf8');
@@ -219,6 +312,14 @@ export function loadConfig(configPath = 'config.json') {
       path: configPath,
       cause: error,
     });
+  }
+  const actualBytes = Buffer.byteLength(raw, 'utf8');
+  if (actualBytes > MAX_CONFIG_FILE_BYTES) {
+    throw new ConfigError(
+      `config file exceeds max size (${actualBytes} > ${MAX_CONFIG_FILE_BYTES} bytes)`,
+      'CONFIG_TOO_LARGE',
+      { path: configPath, bytes: actualBytes, maxBytes: MAX_CONFIG_FILE_BYTES },
+    );
   }
 
   let parsed;

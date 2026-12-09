@@ -403,12 +403,105 @@ function extractOpenAiContent(data) {
   return '';
 }
 
+export const MAX_DISTILL_OUTPUT_CHARS = 4 * 1024 * 1024;
+export const MAX_NESTED_DISTILL_OUTPUT_CHARS = 256 * 1024;
+const MAX_ERROR_BODY_BYTES = 4096;
+const MAX_CLI_STDERR_BYTES = 64 * 1024;
+
+async function readBoundedResponseText(response, maxBytes, { truncate = false } = {}) {
+  const rawContentLength =
+    response.headers && typeof response.headers.get === 'function'
+      ? response.headers.get('content-length')
+      : null;
+  if (!truncate && rawContentLength !== null && rawContentLength !== '') {
+    const declared = Number(rawContentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        if (response.body && typeof response.body.cancel === 'function') {
+          await response.body.cancel();
+        }
+      } catch {
+        /* ignore */
+      }
+      throw new DistillError(
+        `response body exceeds max length (${declared} > ${maxBytes} bytes)`,
+        'OUTPUT_TOO_LARGE',
+        { length: declared, maxBytes },
+      );
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let totalBytes = 0;
+    let text = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          if (truncate) {
+            const allowed = value.byteLength - (totalBytes - maxBytes);
+            if (allowed > 0) text += decoder.decode(value.subarray(0, allowed), { stream: false });
+            try {
+              await reader.cancel();
+            } catch {
+              /* ignore */
+            }
+            return text;
+          }
+          try {
+            await reader.cancel();
+          } catch {
+            /* ignore */
+          }
+          throw new DistillError(
+            `response body exceeds max length (> ${maxBytes} bytes)`,
+            'OUTPUT_TOO_LARGE',
+            { length: totalBytes, maxBytes },
+          );
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    if (!truncate && text.length > maxBytes) {
+      throw new DistillError(
+        `response body exceeds max length (${text.length} > ${maxBytes} chars)`,
+        'OUTPUT_TOO_LARGE',
+        { length: text.length, maxBytes },
+      );
+    }
+    return truncate ? clip(text, maxBytes) : text;
+  }
+  return null;
+}
+
 function makeOpenAiCompatDriver({ fetcher } = {}) {
   return {
     name: 'openai-compat',
     async complete(request) {
       const cfg = request.config;
       const distill = cfg.distill;
+      const maxOutputChars =
+        Number.isInteger(distill.maxOutputChars) && distill.maxOutputChars > 0
+          ? distill.maxOutputChars
+          : MAX_DISTILL_OUTPUT_CHARS;
+      const maxResponseBytes = maxOutputChars + 1024 * 1024;
       const baseUrl = String(distill.baseUrl || process.env.STM_DISTILL_BASE_URL || '').trim();
       if (!baseUrl) {
         throw new DistillError(
@@ -452,15 +545,21 @@ function makeOpenAiCompatDriver({ fetcher } = {}) {
           throw new DistillError('fetch returned no response object', 'DRIVER_ERROR');
         }
         if (response.ok === false) {
-          const detail = typeof response.text === 'function' ? await response.text() : '';
+          const detail =
+            (await readBoundedResponseText(response, MAX_ERROR_BODY_BYTES, { truncate: true })) || '';
           throw new DistillError(
             `HTTP ${response.status || 'error'}: ${clip(detail, 300)}`,
             'HTTP_ERROR',
             { status: response.status },
           );
         }
+        const boundedText = await readBoundedResponseText(response, maxResponseBytes);
         const data =
-          typeof response.json === 'function' ? await response.json() : JSON.parse(await response.text());
+          boundedText !== null
+            ? JSON.parse(boundedText)
+            : typeof response.json === 'function'
+              ? await response.json()
+              : null;
         const text = extractOpenAiContent(data);
         if (!text) throw new DistillError('response contained no message content', 'EMPTY_OUTPUT');
         return { text, model };
@@ -483,7 +582,37 @@ function makeOpenAiCompatDriver({ fetcher } = {}) {
   };
 }
 
-function defaultClaudeRunner({ command, args, input, timeoutMs }) {
+const SAFE_CLI_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
+const UNSAFE_WIN_SHELL_CHARS_RE = /[\x00&|<>^%"\r\n;!\`]/;
+
+function spawnClaudeChild(command, args) {
+  const isWinBatch =
+    process.platform === 'win32' &&
+    (/\.(?:cmd|bat)$/i.test(command) || !/[\\/]/.test(command));
+  if (isWinBatch) {
+    for (const part of [command, ...args]) {
+      if (UNSAFE_WIN_SHELL_CHARS_RE.test(String(part))) {
+        throw new DistillError('unsafe characters in claude CLI invocation', 'INVALID_CLI_ARGS');
+      }
+    }
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    const quotedCmd = /\s/.test(command) ? `"${command}"` : command;
+    const quotedArgs = args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg));
+    const cmdLine = `"${quotedCmd} ${quotedArgs.join(' ')}"`;
+    return spawn(comspec, ['/d', '/s', '/c', cmdLine], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+    });
+  }
+  return spawn(command, args, {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    shell: false,
+  });
+}
+
+function defaultClaudeRunner({ command, args, input, timeoutMs, maxOutputChars }) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -492,42 +621,85 @@ function defaultClaudeRunner({ command, args, input, timeoutMs }) {
       resolve(value);
     };
 
+    const maxStdoutBytes =
+      (Number.isInteger(maxOutputChars) && maxOutputChars > 0
+        ? maxOutputChars
+        : MAX_DISTILL_OUTPUT_CHARS) + 65536;
+
     let child;
     try {
-      child = spawn(command, args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        shell: process.platform === 'win32',
-      });
+      child = spawnClaudeChild(command, args);
     } catch (error) {
       finish({ code: 1, stdout: '', stderr: error.message });
       return;
     }
 
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks = [];
+    let stdoutBytes = 0;
+    const stderrChunks = [];
+    let stderrBytes = 0;
+
     const timer = setTimeout(() => {
       try {
         child.kill();
       } catch {
         /* ignore */
       }
-      finish({ code: 124, stdout, stderr: `${stderr}\n[timeout after ${timeoutMs}ms]` });
+      finish({
+        code: 124,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: `${Buffer.concat(stderrChunks).toString('utf8')}\n[timeout after ${timeoutMs}ms]`,
+      });
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8');
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      stdoutBytes += buf.length;
+      if (stdoutBytes > maxStdoutBytes) {
+        clearTimeout(timer);
+        try {
+          child.kill();
+        } catch {
+          /* ignore */
+        }
+        finish({
+          code: 1,
+          stdout: '',
+          stderr: `stdout exceeded max limit (${maxStdoutBytes} bytes)`,
+          overflow: true,
+        });
+        return;
+      }
+      stdoutChunks.push(buf);
     });
     child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
+      if (settled || stderrBytes >= MAX_CLI_STDERR_BYTES) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      const remaining = MAX_CLI_STDERR_BYTES - stderrBytes;
+      if (buf.length <= remaining) {
+        stderrChunks.push(buf);
+        stderrBytes += buf.length;
+      } else {
+        stderrChunks.push(buf.subarray(0, remaining));
+        stderrBytes = MAX_CLI_STDERR_BYTES;
+      }
     });
     child.on('error', (error) => {
       clearTimeout(timer);
-      finish({ code: 1, stdout, stderr: `${stderr}${error.message}` });
+      finish({
+        code: 1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: `${Buffer.concat(stderrChunks).toString('utf8')}${error.message}`,
+      });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      finish({ code: code === null ? 1 : code, stdout, stderr });
+      finish({
+        code: code === null ? 1 : code,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      });
     });
 
     try {
@@ -544,8 +716,17 @@ function makeClaudeCliDriver({ runner } = {}) {
     async complete(request) {
       const cfg = request.config;
       const distill = cfg.distill;
-      const model = distill.model || process.env.STM_DISTILL_MODEL || 'claude-sonnet-4-6';
-      const command = process.env.STM_CLAUDE_BIN || 'claude';
+      const model = String(distill.model || process.env.STM_DISTILL_MODEL || 'claude-sonnet-4-6').trim();
+      if (!SAFE_CLI_MODEL_RE.test(model)) {
+        throw new DistillError(
+          `invalid claude CLI model identifier "${clip(model, 80)}"`,
+          'INVALID_MODEL',
+        );
+      }
+      const command = String(process.env.STM_CLAUDE_BIN || 'claude').trim();
+      if (!command || UNSAFE_WIN_SHELL_CHARS_RE.test(command)) {
+        throw new DistillError('invalid STM_CLAUDE_BIN command path', 'INVALID_CLI_ARGS');
+      }
       const args = ['-p', '--output-format', 'json', '--model', model];
       const run = runner || defaultClaudeRunner;
       const result = await run({
@@ -553,8 +734,15 @@ function makeClaudeCliDriver({ runner } = {}) {
         args,
         input: `${request.system}\n\n${request.prompt}`,
         timeoutMs: distill.timeoutMs,
+        maxOutputChars: distill.maxOutputChars,
         config: cfg,
       });
+      if (result && typeof result === 'object' && result.overflow) {
+        throw new DistillError(
+          `claude CLI output exceeded max length (${distill.maxOutputChars} chars)`,
+          'OUTPUT_TOO_LARGE',
+        );
+      }
       const stdout = typeof result === 'string' ? result : result && result.stdout;
       const code = typeof result === 'object' && result ? result.code : 0;
       if (code !== 0) {
@@ -593,20 +781,54 @@ export function resolveDriver(name, options = {}) {
 /* output parsing + strict normalisation                               */
 /* ------------------------------------------------------------------ */
 
-/**
- * Pull one JSON object out of a model answer. Accepts plain JSON, fenced JSON,
- * `{ "result": "<json>" }` wrappers (claude -p --output-format json) and prose
- * with a single embedded object.
- */
-export function extractJsonPayload(text, depth = 0) {
+function stripMarkdownFence(raw) {
+  if (!raw.startsWith('```') || !raw.endsWith('```') || raw.length < 6) return raw;
+  const innerFull = raw.slice(3, raw.length - 3);
+  const firstNewline = innerFull.indexOf('\n');
+  if (firstNewline !== -1) {
+    const header = innerFull.slice(0, firstNewline).trim();
+    if (header === '' || header.toLowerCase() === 'json') {
+      return innerFull.slice(firstNewline + 1).trim();
+    }
+    return raw;
+  }
+  const trimmed = innerFull.trim();
+  if (/^json(?:\s|$)/i.test(trimmed)) return trimmed.slice(4).trim();
+  return trimmed;
+}
+
+function unwrapParsedPayload(parsed, depth, nextOptions) {
+  if (typeof parsed === 'string') {
+    return extractJsonPayloadInternal(parsed, depth + 1, nextOptions);
+  }
+  if (isPlainObject(parsed) && isPlainObject(parsed.state)) return parsed.state;
+  if (isPlainObject(parsed) && typeof parsed.result === 'string') {
+    return extractJsonPayloadInternal(parsed.result, depth + 1, nextOptions);
+  }
+  if (isPlainObject(parsed) && isPlainObject(parsed.result)) return parsed.result;
+  return parsed;
+}
+
+function extractJsonPayloadInternal(text, depth, { maxChars, maxNestedChars }) {
   if (depth > 4) throw new DistillError('distill output nested too deeply', 'INVALID_JSON');
-  if (typeof text !== 'string' || !text.trim()) {
+  if (typeof text !== 'string') {
+    throw new DistillError('distill output is empty', 'EMPTY_OUTPUT');
+  }
+  const limit = depth === 0 ? maxChars : Math.min(maxChars, maxNestedChars);
+  if (text.length > limit) {
+    throw new DistillError(
+      `distill output exceeds max length (${text.length} > ${limit} chars at depth ${depth})`,
+      'OUTPUT_TOO_LARGE',
+      { length: text.length, maxChars: limit, depth },
+    );
+  }
+  if (!text.trim()) {
     throw new DistillError('distill output is empty', 'EMPTY_OUTPUT');
   }
 
   let raw = text.replace(/^\uFEFF/, '').trim();
-  const fence = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fence) raw = fence[1].trim();
+  raw = stripMarkdownFence(raw);
+  const nextOptions = { maxChars, maxNestedChars };
 
   let parsed;
   let parsedOk = false;
@@ -618,29 +840,61 @@ export function extractJsonPayload(text, depth = 0) {
   }
 
   if (parsedOk) {
-    if (typeof parsed === 'string') {
-      return extractJsonPayload(parsed, depth + 1);
-    }
-    if (isPlainObject(parsed) && isPlainObject(parsed.state)) return parsed.state;
-    if (isPlainObject(parsed) && typeof parsed.result === 'string') {
-      return extractJsonPayload(parsed.result, depth + 1);
-    }
-    if (isPlainObject(parsed) && isPlainObject(parsed.result)) return parsed.result;
-    return parsed;
+    return unwrapParsedPayload(parsed, depth, nextOptions);
   }
 
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
   if (start >= 0 && end > start) {
     const slice = raw.slice(start, end + 1);
+    let sliceParsed;
+    let sliceOk = false;
     try {
-      return JSON.parse(slice);
+      sliceParsed = JSON.parse(slice);
+      sliceOk = true;
     } catch {
-      /* fall through */
+      sliceOk = false;
+    }
+    if (sliceOk) {
+      return unwrapParsedPayload(sliceParsed, depth, nextOptions);
     }
   }
 
   throw new DistillError('distill output is not valid JSON', 'INVALID_JSON');
+}
+
+/**
+ * Pull one JSON object out of a model answer. Accepts plain JSON, fenced JSON,
+ * `{ "result": "<json>" }` wrappers (claude -p --output-format json) and prose
+ * with a single embedded object. Enforces a fast-reject input length limit
+ * before JSON.parse at every nesting level.
+ *
+ * Accepts `(text, options)` or `(text, depth, options)` and stays safe when
+ * passed directly to `Array.prototype.map`.
+ */
+export function extractJsonPayload(text, depthOrOptions = 0, maybeOptions = {}) {
+  let depth = 0;
+  let options = {};
+  if (Array.isArray(maybeOptions)) {
+    // Called via Array.prototype.map(extractJsonPayload) -> (item, index, array)
+    depth = 0;
+    options = {};
+  } else if (isPlainObject(depthOrOptions)) {
+    depth = 0;
+    options = depthOrOptions;
+  } else {
+    depth = Number.isInteger(depthOrOptions) && depthOrOptions >= 0 ? depthOrOptions : 0;
+    options = isPlainObject(maybeOptions) ? maybeOptions : {};
+  }
+  const maxChars =
+    Number.isInteger(options.maxChars) && options.maxChars > 0
+      ? options.maxChars
+      : MAX_DISTILL_OUTPUT_CHARS;
+  const maxNestedChars =
+    Number.isInteger(options.maxNestedChars) && options.maxNestedChars > 0
+      ? options.maxNestedChars
+      : MAX_NESTED_DISTILL_OUTPUT_CHARS;
+  return extractJsonPayloadInternal(text, depth, { maxChars, maxNestedChars });
 }
 
 const STATE_KEYS = new Set([
@@ -936,7 +1190,7 @@ export async function distillContext({
         cfg.distill.model ||
         activeDriver.name ||
         'unknown';
-      const payload = extractJsonPayload(text);
+      const payload = extractJsonPayload(text, 0, { maxChars: cfg.distill.maxOutputChars });
       const state = normalizeDistillState(payload, { sid, ts, config: cfg });
       return {
         ok: true,
