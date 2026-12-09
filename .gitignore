@@ -1,0 +1,12 @@
+node_modules/
+data/
+headers/
+events.jsonl
+stm.json
+stm.last_good.json
+*.tmp
+*.tmp.*
+.env
+.env.*
+.DS_Store
+Thumbs.db

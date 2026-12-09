@@ -1,0 +1,39 @@
+{
+  "name": "stm-buffer",
+  "version": "0.1.0",
+  "description": "Zero-dependency short-term memory buffer for LLM chat bridges (append-only log, pure decay, budgeted render, crash-safe atomic store)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "ci": "node scripts/ci-check.mjs",
+    "test:core": "node tests/test-core.mjs",
+    "test:render": "node tests/test-render-cli.mjs",
+    "test:extreme": "node tests/extreme-stress.mjs",
+    "test:round2": "node tests/test-round2-verify.mjs",
+    "test:all": "node tests/test-core.mjs && node tests/test-render-cli.mjs && node tests/extreme-stress.mjs && node tests/test-round2-verify.mjs",
+    "test": "node tests/test-core.mjs && node tests/test-render-cli.mjs",
+    "demo": "node src/cli.mjs demo"
+  },
+  "keywords": [
+    "llm-memory",
+    "short-term-memory",
+    "stm-buffer",
+    "chat-bridge",
+    "prompt-budget",
+    "atomic-write",
+    "zero-dependency"
+  ],
+  "files": [
+    "src",
+    "scripts",
+    "tests",
+    "docs",
+    "config.json",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ]
+}

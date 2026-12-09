@@ -1,0 +1,37 @@
+{
+  "shadowMode": true,
+  "ttl": {
+    "rotations": 5,
+    "clockHours": 48
+  },
+  "substantialMinTurns": 3,
+  "budgets": {
+    "stm": 400,
+    "elapsed": 50,
+    "ob": 1500,
+    "tail": 800
+  },
+  "distill": {
+    "driver": "deterministic",
+    "model": "",
+    "baseUrl": "",
+    "apiKeyEnv": "STM_DISTILL_API_KEY",
+    "timeoutMs": 60000,
+    "maxRetries": 2,
+    "temperature": 0.2,
+    "maxInputChars": 24000
+  },
+  "consolidation": {
+    "openThreadRotations": 3
+  },
+  "decay": {
+    "threadHalfLifeHours": 6,
+    "turnDecay": 0.85,
+    "visibleHeatThreshold": 0.2
+  },
+  "storage": {
+    "viewFile": "stm.json",
+    "backupFile": "stm.last_good.json",
+    "eventLog": "events.jsonl"
+  }
+}
