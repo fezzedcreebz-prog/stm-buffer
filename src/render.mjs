@@ -20,8 +20,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { resolveConfig } from './config.mjs';
+import { createLogger } from './debug.mjs';
 import { parseTimestamp, sanitizeInline, STM_LIMITS, toIso } from './schema.mjs';
 import { deriveState } from './state.mjs';
+
+const log = createLogger({ module: 'render' });
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -553,6 +556,13 @@ export function renderSessionHeader({
     rendered.headerSafeTs = artifact.safeTs;
     rendered.headerConflict = artifact.conflict === true;
   }
+
+  log.debug('renderSessionHeader', () => ({
+    openingMode: opening.mode,
+    stmTokens: stm.tokens,
+    stmDropped: stm.dropped,
+    tailTurnsIncluded: tail.turnsIncluded,
+  }));
 
   return rendered;
 }

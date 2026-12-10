@@ -19,7 +19,10 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 import { resolveConfig } from './config.mjs';
+import { createLogger } from './debug.mjs';
 import { appendEvent, readEvents } from './log.mjs';
+
+const log = createLogger({ module: 'distill' });
 import { isPlainObject, sanitizeInline, STM_LIMITS, toIso, validateDistillState, validateEvent } from './schema.mjs';
 import { deriveState } from './state.mjs';
 import { atomicWriteJson, readViewWithFallback } from './store.mjs';
@@ -810,6 +813,10 @@ function unwrapParsedPayload(parsed, depth, nextOptions) {
 }
 
 function extractJsonPayloadInternal(text, depth, { maxChars, maxNestedChars }) {
+  log.debug('extractJsonPayload', () => ({
+    depth,
+    textLength: typeof text === 'string' ? text.length : 0,
+  }));
   if (depth > 4) throw new DistillError('distill output nested too deeply', 'INVALID_JSON');
   if (typeof text !== 'string') {
     throw new DistillError('distill output is empty', 'EMPTY_OUTPUT');
@@ -1090,6 +1097,14 @@ export function normalizeDistillState(payload, { sid, ts, config } = {}) {
   validateDistillState(state, 'state', {
     enforceTextLimits: cfg.distill.enforceFieldLimits === true,
   });
+  log.debug('normalizeDistillState', () => ({
+    her_mood: state.her_mood,
+    threadsCount: state.threads.length,
+    hasTension: Boolean(state.tension),
+    hasBodyContext: Boolean(state.body_context),
+    hasPendingIntent: Boolean(state.pending_intent),
+    ttl: state.ttl,
+  }));
   return state;
 }
 
@@ -1127,6 +1142,13 @@ export async function distillContext({
   const now = Number.isFinite(nowMs) ? Math.trunc(nowMs) : Date.now();
   const ts = toIso(now);
   const normalized = normalizeTurns(turns);
+  log.debug('distillContext:start', () => ({
+    sid,
+    driver:
+      (driver && typeof driver === 'object' && driver.name) ||
+      (typeof driver === 'function' ? 'custom' : cfg.distill.driver),
+    turnsLength: normalized.length,
+  }));
 
   if (!normalized.length) {
     return {
@@ -1192,19 +1214,34 @@ export async function distillContext({
         'unknown';
       const payload = extractJsonPayload(text, 0, { maxChars: cfg.distill.maxOutputChars });
       const state = normalizeDistillState(payload, { sid, ts, config: cfg });
+      const source = activeDriver.name || cfg.distill.driver;
+      log.debug('distillContext:success', () => ({
+        sid,
+        attempt,
+        model,
+        source,
+        state,
+      }));
       return {
         ok: true,
         state,
         model,
-        source: activeDriver.name || cfg.distill.driver,
+        source,
         attempts: attempt,
         rawText: text,
         durationMs: Date.now() - started,
       };
     } catch (error) {
+      const errorCode = error && error.code ? error.code : 'DISTILL_ERROR';
+      log.debug('distillContext:retry', () => ({
+        sid,
+        attempt,
+        maxAttempts,
+        errorCode,
+      }));
       errors.push({
         attempt,
-        code: error && error.code ? error.code : 'DISTILL_ERROR',
+        code: errorCode,
         message: error && error.message ? error.message : String(error),
       });
       if (attempt < maxAttempts) {

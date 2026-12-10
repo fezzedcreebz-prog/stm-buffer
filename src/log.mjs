@@ -8,7 +8,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createLogger } from './debug.mjs';
 import { validateEvent } from './schema.mjs';
+
+const log = createLogger({ module: 'log' });
 
 export class LogError extends Error {
   constructor(message, code = 'LOG_ERROR', details = {}) {
@@ -60,7 +63,9 @@ export function appendEvent(logPath, event) {
     fs.closeSync(fd);
   }
 
-  return { path: path.resolve(logPath), bytes: Buffer.byteLength(line, 'utf8') };
+  const bytes = Buffer.byteLength(line, 'utf8');
+  log.debug('appendEvent', () => ({ type: event.type, bytes }));
+  return { path: path.resolve(logPath), bytes };
 }
 
 /**

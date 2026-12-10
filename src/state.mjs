@@ -6,7 +6,10 @@
  * function twice on the same frozen inputs therefore yields identical output.
  */
 
+import { createLogger } from './debug.mjs';
 import { eventTimeMs, isPlainObject } from './schema.mjs';
+
+const log = createLogger({ module: 'state' });
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -540,6 +543,12 @@ export function deriveState(events, nowMs, config = {}) {
     undistilledTurnCount: undistilledTurns.length,
     needsCatchupDistill: undistilledTurns.length > 0,
   };
+
+  log.debug('deriveState', () => ({
+    snapshotAlive,
+    undistilledTurnCount: undistilledTurns.length,
+    threadsLength: threads.length,
+  }));
 
   return deepFreeze(view);
 }

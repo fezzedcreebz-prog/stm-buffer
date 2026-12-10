@@ -68,6 +68,13 @@ export {
 } from './distill.mjs';
 
 export {
+  MAX_DEBUG_DATA_BYTES,
+  DEBUG_LEVELS,
+  isDebugEnabled,
+  createLogger,
+} from './debug.mjs';
+
+export {
   estimateTokens,
   openingModeFor,
   formatDuration,
