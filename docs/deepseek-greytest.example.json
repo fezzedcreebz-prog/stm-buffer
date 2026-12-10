@@ -1,0 +1,18 @@
+{
+  "shadowMode": true,
+  "storage": {
+    "viewFile": "stm.json",
+    "backupFile": "stm.last_good.json",
+    "eventLog": "events.jsonl"
+  },
+  "distill": {
+    "driver": "openai-compat",
+    "baseUrl": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "apiKeyEnv": "STM_DISTILL_API_KEY",
+    "temperature": 0.2,
+    "timeoutMs": 30000,
+    "maxRetries": 2,
+    "enforceFieldLimits": false
+  }
+}

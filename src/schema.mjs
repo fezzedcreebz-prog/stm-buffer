@@ -46,8 +46,8 @@ export const STM_LIMITS = Object.freeze({
  * without maintaining a second copy of the numbers.
  */
 export const TEXT_FIELD_LIMITS = Object.freeze({
-  her_mood: 120,
-  my_state: 120,
+  her_mood: 180,
+  my_state: 180,
   tension: 300,
   body_context: 400,
   last_exchange: 500,

@@ -272,6 +272,11 @@ export async function runDistill(ctx, { sid, nowMs = Date.now() }) {
     };
   }
 
+  const previousSnapshot =
+    view.snapshotAlive && view.snapshot
+      ? { ...view.snapshot, threads: view.threads, snapshotAlive: true }
+      : null;
+
   const result = await distillAndAppend({
     logPath: ctx.logPath,
     storePath: ctx.storePath,
@@ -279,6 +284,7 @@ export async function runDistill(ctx, { sid, nowMs = Date.now() }) {
     turns,
     nowMs,
     config: ctx.config,
+    previousSnapshot,
   });
 
   return {
@@ -315,6 +321,7 @@ function summarizeRender(rendered, { includeMarkdown = false } = {}) {
     command: 'render',
     shadowMode: rendered.shadowMode,
     headerPath: rendered.headerPath || null,
+    headerConflict: Boolean(rendered.headerConflict),
     opening: {
       mode: rendered.opening.mode,
       elapsedLabel: rendered.opening.elapsedLabel,
@@ -373,6 +380,10 @@ export async function runSessionStart(ctx, { sid, nowMs = Date.now() }) {
 
   if (before.needsCatchupDistill) {
     catchup.attempted = true;
+    const previousSnapshot =
+      before.snapshotAlive && before.snapshot
+        ? { ...before.snapshot, threads: before.threads, snapshotAlive: true }
+        : null;
     const result = await distillAndAppend({
       logPath: ctx.logPath,
       storePath: ctx.storePath,
@@ -380,6 +391,7 @@ export async function runSessionStart(ctx, { sid, nowMs = Date.now() }) {
       turns: before.undistilledTurns,
       nowMs,
       config: ctx.config,
+      previousSnapshot,
     });
     catchup.ok = result.ok;
     catchup.attempts = result.attempts;
