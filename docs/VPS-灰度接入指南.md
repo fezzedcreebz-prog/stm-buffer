@@ -101,7 +101,9 @@ if (state.needsCatchupDistill) {
 }
 
 // 渲染 header 并落盘供你肉眼检查；shadowMode=true 时 injectText 为空字符串
-const rendered = renderSessionHeader(state, { nowMs, config });
+// ✅ 正确（命名参数）：renderSessionHeader({ view: state, nowMs, config })
+// ❌ 避免位置参数：renderSessionHeader(state, { nowMs, config })
+const rendered = renderSessionHeader({ view: state, nowMs, config });
 writeHeaderArtifact(HEADER_DIR, new Date(nowMs).toISOString(), rendered);
 
 // 如果 shadowMode=false，把 rendered.injectText 拼到新窗口首轮 system header 中

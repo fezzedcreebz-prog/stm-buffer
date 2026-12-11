@@ -1110,6 +1110,95 @@ await attack('E-18', 'DeepSeek 灰测配置模板校验与零明文密钥检查'
 });
 
 /* ------------------------------------------------------------------ */
+/* E-19: renderSessionHeader positional-arg defensive compatibility   */
+/* ------------------------------------------------------------------ */
+await attack('E-19', 'renderSessionHeader 位置参数防呆（杜绝静默吐空快照）', async () => {
+  const cfg = resolveConfig({ shadowMode: false });
+  const events = [
+    {
+      type: 'distill',
+      ts: T0,
+      session_id: 's1',
+      state: {
+        schema_version: 1,
+        her_mood: '早上到公司了，嘴上说不想上钟但撒娇语气很软',
+        my_state: '顺着接住，松弛打趣',
+        tone: '宠里带点认输的软',
+        threads: [{ id: 'th-1', topic: '上班摸鱼约定', status: 'open', heat: 0.9, updatedAt: T0 }],
+        tension: '',
+        body_context: '',
+        last_exchange: '她：想给哥哥上钟',
+        pending_intent: '',
+        ttl: { rotations: 5, clockHours: 48 },
+      },
+    },
+    { type: 'turn', ts: T0 + 2 * MINUTE, session_id: 's1', role: 'user', text: '到工位啦' },
+  ];
+  const view = deriveState(events, T0 + 3 * MINUTE, cfg);
+
+  const named = renderSessionHeader({ view, nowMs: T0 + 3 * MINUTE, config: cfg });
+  const posView = renderSessionHeader(view, { nowMs: T0 + 3 * MINUTE, config: cfg });
+  const posEvents = renderSessionHeader(events, { nowMs: T0 + 3 * MINUTE, config: cfg });
+
+  assert.equal(posView.headerMarkdown, named.headerMarkdown, 'positional (view, opts) must match named ({ view, ... })');
+  assert.equal(posView.injectText, named.injectText, 'positional injectText must match');
+  assert.equal(posView.opening.mode, 'continue');
+  assert.ok(posView.headerMarkdown.includes('早上到公司了'), 'snapshot content must not be silently dropped');
+  assert.equal(posEvents.headerMarkdown, named.headerMarkdown, 'positional (events, opts) must match named');
+
+  // Empty/null calls still produce clean fresh headers without crashing
+  const empty1 = renderSessionHeader();
+  const empty2 = renderSessionHeader(null);
+  assert.equal(empty1.opening.mode, 'fresh');
+  assert.equal(empty2.opening.mode, 'fresh');
+  return 'positional (view, opts) & (events, opts) identical to named; empty/null safe';
+});
+
+/* ------------------------------------------------------------------ */
+/* E-20: Time-confusion isolation guardrail (header + distill prompt) */
+/* ------------------------------------------------------------------ */
+await attack('E-20', '快照时间混淆防护（rendered_at_utc 标注 + 时间隔离原则 + Prompt UTC 声明）', async () => {
+  const cfg = resolveConfig({ shadowMode: false });
+  const events = [
+    {
+      type: 'distill',
+      ts: T0,
+      session_id: 's-time',
+      state: {
+        schema_version: 1,
+        her_mood: '早上刚到公司有点困',
+        my_state: '温和接住',
+        tone: '轻松',
+        threads: [],
+        tension: '',
+        body_context: '',
+        last_exchange: '她：早安',
+        pending_intent: '',
+        ttl: { rotations: 5, clockHours: 48 },
+      },
+    },
+    { type: 'turn', ts: T0 + MINUTE, session_id: 's-time', role: 'user', text: '早安' },
+  ];
+  const rendered = renderSessionHeader({ events, nowMs: T0 + 4 * MINUTE, config: cfg });
+  const md = rendered.headerMarkdown;
+
+  assert.ok(md.includes('<!-- stm-buffer schema=1 rendered_at_utc='), 'comment must label rendered_at_utc explicitly');
+  assert.ok(!/<!-- stm-buffer schema=1 ts=/.test(md), 'comment must NOT use ambiguous bare ts=');
+  assert.ok(md.includes('冲突覆盖原则'), 'preserve existing conflict override guardrail marker');
+  assert.ok(md.includes('不代表当前时间'), 'must explicitly state snapshot is not current time');
+  assert.ok(md.includes('当前系统时钟'), 'must direct model to current system clock & latest user message');
+
+  const prompt = buildDistillPrompt({
+    sid: 's-time',
+    ts: new Date(T0).toISOString(),
+    turns: [{ role: 'user', text: '早安' }],
+  });
+  assert.ok(prompt.includes('UTC'), 'distill prompt must label reference timestamp as UTC');
+  assert.ok(DISTILL_SYSTEM_PROMPT.includes('UTC'), 'distill system prompt must warn against copying UTC timestamp');
+  return 'rendered_at_utc + header time isolation + prompt UTC guardrail verified';
+});
+
+/* ------------------------------------------------------------------ */
 /* Summary                                                            */
 /* ------------------------------------------------------------------ */
 const holdCount = results.filter((r) => r.status === 'HOLD').length;

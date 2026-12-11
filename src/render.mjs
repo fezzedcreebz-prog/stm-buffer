@@ -448,22 +448,54 @@ function lastSessionId(events) {
   return null;
 }
 
+function isDerivedViewLike(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if ('view' in value || 'events' in value) return false;
+  return (
+    'snapshot' in value &&
+    ('herPins' in value || 'undistilledTurns' in value || 'snapshotAlive' in value)
+  );
+}
+
 /**
  * Render the complete header.
  *
- * `events` may be supplied instead of `view`; exactly one is required. When
- * `outputDir` is present, the same text is atomically written to
+ * Preferred signature: `renderSessionHeader({ view, events, config, nowMs, outputDir, obText, sid })`.
+ * Also defensively accepts legacy positional calls `renderSessionHeader(view, options)` or
+ * `renderSessionHeader(events, options)` so a mismatched caller never silently renders an empty snapshot.
+ *
+ * When `outputDir` is present, the same text is atomically written to
  * `<outputDir>/<safeTs>/header.md` and `headerPath` is returned.
  */
-export function renderSessionHeader({
-  events,
-  view,
-  config,
-  nowMs = Date.now(),
-  outputDir,
-  obText = '',
-  sid,
-} = {}) {
+export function renderSessionHeader(input = {}, legacyOptions) {
+  let opts;
+  if (isDerivedViewLike(input)) {
+    const extra = legacyOptions && typeof legacyOptions === 'object' ? legacyOptions : {};
+    opts = { ...extra, view: input };
+    log.warn('renderSessionHeader:legacyPositionalArgs', () => ({
+      kind: 'view',
+      hint: 'Use named options: renderSessionHeader({ view, nowMs, config })',
+    }));
+  } else if (Array.isArray(input)) {
+    const extra = legacyOptions && typeof legacyOptions === 'object' ? legacyOptions : {};
+    opts = { ...extra, events: input };
+    log.warn('renderSessionHeader:legacyPositionalArgs', () => ({
+      kind: 'events',
+      hint: 'Use named options: renderSessionHeader({ events, nowMs, config })',
+    }));
+  } else {
+    opts = input && typeof input === 'object' ? input : {};
+  }
+
+  const {
+    events,
+    view,
+    config,
+    nowMs = Date.now(),
+    outputDir,
+    obText = '',
+    sid,
+  } = opts;
   const cfg = config && config.budgets ? config : resolveConfig(config || {});
   const now = Number.isFinite(nowMs) ? Math.trunc(nowMs) : Date.now();
   const state = view || deriveState(Array.isArray(events) ? events : [], now, cfg);
@@ -476,10 +508,10 @@ export function renderSessionHeader({
   const ob = buildObBlock(obText, cfg.budgets);
 
   const headerLines = [
-    `<!-- stm-buffer schema=1 ts=${ts} opening=${opening.mode} shadow=${cfg.shadowMode} -->`,
+    `<!-- stm-buffer schema=1 rendered_at_utc=${ts} opening=${opening.mode} shadow=${cfg.shadowMode} -->`,
     '# 会话记忆头（STM Buffer）',
     '',
-    '> 冲突覆盖原则：若用户本轮的现实表达与本快照冲突，以现实和用户当前的话为准。',
+    '> 冲突覆盖原则（含时间隔离）：本块仅记录换窗前的历史短期状态切面，不代表当前时间；判断现在几点、早晚或已过去多久一律以当前系统时钟与用户最新消息为准，不得把快照时间或旧时段措辞（如“早上/刚才”）当成此刻；若用户当下表达与本快照冲突，以当下为准。',
     '',
     '## 开场',
     opening.line,

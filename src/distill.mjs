@@ -126,7 +126,7 @@ export const DISTILL_SYSTEM_PROMPT = [
   '3. 卡粒度（禁止抽象情绪标签）：her_mood、my_state、tone、body_context、tension 必须具体到这一刻的语境、动作或语气变化，不要只吐泛化标签。',
   '   - 不合格："她有点烦" / "累了" / "开心"',
   '   - 合格："嘴上说没事但第三次绕回论文 deadline 又自己岔开，语气比之前轻了但还绷着" / "刚加完班窝在被子里说眼皮打架，声音软下来但还想多聊两句"',
-  '4. 具象但克制、严禁脑补：每个字段写 1~2 句紧凑中文即可，不写小作文、不堆砌修辞；所有描述必须能从对话原文中找到明确依据，严禁推测或脑补对话中没有出现的情绪、身体状态或事实。',
+  '4. 具象但克制、严禁脑补：每个字段写 1~2 句紧凑中文即可，不写小作文、不堆砌修辞；所有描述必须能从对话原文中找到明确依据，严禁推测或脑补对话中没有出现的情绪、身体状态或事实；不要把参考 UTC 时间戳直接抄进任何文本字段。',
   '5. 跨窗演进与同义线索合并：若提供了【前情快照】，必须在旧状态基础上平滑演进，不要失忆重写：',
   '   - 有新进展或情绪转变时，以最新对话为准更新；',
   '   - 上一窗未完且仍相关的 threads 要延续，不要凭空丢失；',
@@ -280,7 +280,7 @@ export function buildDistillPrompt({ sid = '', ts = '', turns = [], previousSnap
   lines.push('请把下面的对话提炼成 JSON 快照。');
   lines.push('');
   lines.push(`会话 ID：${sid || '(unknown)'}`);
-  lines.push(`当前时间：${ts || '(unknown)'}`);
+  lines.push(`参考时间（UTC，仅用于记录，勿直接当作本地钟点写进内容）：${ts || '(unknown)'}`);
   lines.push('');
   lines.push('【JSON Schema】');
   lines.push(JSON.stringify(DISTILL_JSON_SCHEMA, null, 2));

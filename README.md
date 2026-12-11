@@ -99,7 +99,7 @@ appendEvent('./data/events.jsonl', {
 
 const nowMs = Date.now();
 const state = deriveState(readEvents('./data/events.jsonl'), nowMs, config);
-const rendered = renderSessionHeader(state, { nowMs, config });
+const rendered = renderSessionHeader({ view: state, nowMs, config });
 writeHeaderArtifact('./data/headers', new Date(nowMs).toISOString(), rendered);
 // In shadowMode=true, rendered.injectText is "" while header.md is written for audit
 ```

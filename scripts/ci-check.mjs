@@ -15,7 +15,7 @@ const CHECKS = [
   { name: 'Round 1 extreme & crash stress gate (27 cases, EXPOSED 0)', args: ['tests/extreme-stress.mjs'], mustMatch: [/HOLD 27｜EXPOSED 0/] },
   { name: 'Round 2 security hardening red-team gate (20 cases, EXPOSED 0)', args: ['tests/extreme-security.mjs'], mustMatch: [/HOLD 20｜EXPOSED 0/] },
   { name: 'Stage 0 debug logger extreme red-team gate (16 cases, EXPOSED 0)', args: ['tests/extreme-debug.mjs'], mustMatch: [/HOLD 16｜EXPOSED 0/] },
-  { name: 'v0.4.x evolution, granularity & DeepSeek red-team gate (18 cases, EXPOSED 0)', args: ['tests/extreme-evolution.mjs'], mustMatch: [/HOLD 18｜EXPOSED 0/] },
+  { name: 'v0.4.x evolution, granularity, render-safety & DeepSeek red-team gate (20 cases, EXPOSED 0)', args: ['tests/extreme-evolution.mjs'], mustMatch: [/HOLD 20｜EXPOSED 0/] },
   { name: 'Round 2 patch & crash-leftover verification (4 cases)', args: ['tests/test-round2-verify.mjs'], mustMatch: [/0 failed/] },
   { name: 'End-to-end offline demo', args: ['src/cli.mjs', 'demo'], mustMatch: [/演示结束/] },
 ];
